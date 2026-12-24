@@ -280,3 +280,280 @@ export const deleteDoc = async (req, res) => {
     await sequelize.close();
   }
 };
+
+// CREATE META DOCUMENT
+export const createMetaDocument = async (req, res) => {
+    const sequelize = await dbConection();
+
+    const IpAddress = req?.headers['x-forwarded-for'] || req?.socket?.remoteAddress || 'Not Found';
+
+    try {
+        const {
+            DocumentUkeyId,
+            SignUkeyId,
+            FileName,
+            OriginalFileName,
+            FilePath,
+            FileType,
+            FileSize,
+            IsActive = true,
+            Flag,
+            UserName = req.user?.UserName || "System",
+            IsRequired = false,
+        } = req.body;
+
+        // Validate Flag
+        if (!["A", "U"].includes(Flag)) {
+            return res.status(400).json({
+                message: "Invalid Flag. Use A for Add or U for Update.",
+                Success: false
+            });
+        }
+
+        // Validate DocumentUkeyId for Update
+        if (Flag === "U" && !DocumentUkeyId) {
+            return res.status(400).json({
+                message: "DocumentUkeyId is required for update.",
+                Success: false
+            });
+        }
+
+        if (Flag === "A") {
+
+            // INSERT DOCUMENT
+            const [result] = await sequelize.query(`
+                INSERT INTO dbo.MetaDocuments
+                (
+                    DocumentUkeyId,
+                    SignUkeyId,
+                    FileName,
+                    OriginalFileName,
+                    FilePath,
+                    FileType,
+                    FileSize,
+                    IsActive,
+                    UploadedAt,
+                    IpAddress,
+                    CreatedAt,
+                    CreatedBy,
+                    Flag,
+                    IsRequired
+                )
+                VALUES
+                (
+                    :DocumentUkeyId,
+                    :SignUkeyId,
+                    :FileName,
+                    :OriginalFileName,
+                    :FilePath,
+                    :FileType,
+                    :FileSize,
+                    :IsActive,
+                    GETDATE(),
+                    :IpAddress,
+                    GETDATE(),
+                    :UserName,
+                    'A',
+                    :IsRequired
+                )
+            `, {
+                replacements: {
+                    DocumentUkeyId,
+                    SignUkeyId: SignUkeyId || null,
+                    FileName: FileName || '',
+                    OriginalFileName: OriginalFileName || null,
+                    FilePath: FilePath || null,
+                    FileType: FileType || null,
+                    FileSize: FileSize ?? null,
+                    IsActive,
+                    IpAddress,
+                    UserName,
+                    IsRequired
+                }
+            });
+
+            return res.status(201).json({
+                message: "Document created successfully",
+                Success: true
+            });
+
+        } else {
+
+            // UPDATE DOCUMENT
+            const [result] = await sequelize.query(`
+                UPDATE dbo.MetaDocuments
+                SET
+                    SignUkeyId = :SignUkeyId,
+                    FileName = :FileName,
+                    OriginalFileName = :OriginalFileName,
+                    FilePath = :FilePath,
+                    FileType = :FileType,
+                    FileSize = :FileSize,
+                    IsActive = :IsActive,
+                    UploadedAt = GETDATE(),
+                    IpAddress = :IpAddress,
+                    UpdatedAt = GETDATE(),
+                    UpdatedBy = :UserName,
+                    Flag = 'U',
+                    IsRequired = :IsRequired
+                OUTPUT INSERTED.DocumentID, INSERTED.DocumentUkeyId
+                WHERE DocumentUkeyId = :DocumentUkeyId
+            `, {
+                replacements: {
+                    DocumentUkeyId,
+                    SignUkeyId: SignUkeyId || null,
+                    FileName: FileName || '',
+                    OriginalFileName: OriginalFileName || null,
+                    FilePath: FilePath || null,
+                    FileType: FileType || null,
+                    FileSize: FileSize ?? null,
+                    IsActive,
+                    IpAddress,
+                    IsRequired,
+                    UserName
+                }
+            });
+
+            if (!result.length) {
+                return res.status(404).json({
+                    message: "Document not found.",
+                    Success: false
+                });
+            }
+
+            return res.status(200).json({
+                message: "Document updated successfully",
+                Data: result[0],
+                Success: true
+            });
+        }
+
+    } catch (err) {
+        console.error("Create Update Meta Document Error:", err);
+
+        return res.status(500).json({
+            message: err.message,
+            Success: false
+        });
+    } finally {
+        await sequelize.close();
+    }
+};
+
+// GET ALL META DOCUMENTS
+export const getMetaDocuments = async (req, res) => {
+    const sequelize = await dbConection();
+
+    try {
+        const [result] = await sequelize.query(`
+            SELECT *
+            FROM dbo.MetaDocuments
+            WHERE FileName = '' AND IsActive = 1
+            ORDER BY DocumentID DESC
+        `);
+
+        return res.status(200).json({
+            Data: result,
+            TotalRecords: result.length,
+            Success: true
+        });
+
+    } catch (err) {
+        console.error("Get Meta Documents Error:", err);
+
+        return res.status(500).json({
+            message: err.message,
+            Success: false
+        });
+    } finally {
+        await sequelize.close();
+    }
+};
+
+// GET META DOCUMENT BY ID
+export const getMetaDocumentById = async (req, res) => {
+    const sequelize = await dbConection();
+
+    try {
+        const { DocumentID } = req.params;
+
+        const [result] = await sequelize.query(`
+            SELECT *
+            FROM dbo.MetaDocuments
+            WHERE DocumentID = :DocumentID
+              AND IsActive = 1
+        `, {
+            replacements: { DocumentID }
+        });
+
+        if (!result.length) {
+            return res.status(404).json({
+                message: "Document not found",
+                Success: false
+            });
+        }
+
+        return res.status(200).json({
+            Data: result[0],
+            Success: true
+        });
+
+    } catch (err) {
+        console.error("Get Meta Document Error:", err);
+
+        return res.status(500).json({
+            message: err.message,
+            Success: false
+        });
+    } finally {
+        await sequelize.close();
+    }
+};
+
+// DELETE DOCUMENT (SOFT DELETE)
+export const deleteMetaDocument = async (req, res) => {
+    const sequelize = await dbConection();
+
+    try {
+        const { DocumentUkeyId } = req.query;
+
+        const [result] = await sequelize.query(`
+            UPDATE dbo.MetaDocuments
+            SET
+                IsActive = 0,
+                UpdatedAt = GETDATE(),
+                UpdatedBy = :UserName,
+                Flag = 'D'
+            OUTPUT INSERTED.DocumentUkeyId
+            WHERE DocumentUkeyId = :DocumentUkeyId
+              AND IsActive = 1
+        `, {
+            replacements: {
+                DocumentUkeyId,
+                UserName: req.user?.UserName || "System"
+            }
+        });
+
+        if (!result.length) {
+            return res.status(404).json({
+                message: "Document not found",
+                Success: false
+            });
+        }
+
+        return res.status(200).json({
+            message: "Document deleted successfully",
+            Success: true
+        });
+
+    } catch (err) {
+        console.error("Delete Meta Document Error:", err);
+
+        return res.status(500).json({
+            message: err.message,
+            Success: false
+        });
+    } finally {
+        await sequelize.close();
+    }
+};

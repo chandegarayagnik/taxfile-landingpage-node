@@ -5,7 +5,9 @@ import {
   getUsers,
   updateUser,
   deleteUser,
-  forgetPassword
+  forgetPassword,
+  createMetaSignUp,
+  getMetaSignUp
 } from "../controllers/user.js";
 import { validate } from "../middlewares/validate.js";
 import { authenticateJWT } from "../middlewares/authMiddleware.js";
@@ -14,6 +16,7 @@ import {
   updateUserSchema,
   forgetPasswordSchema
 } from "../validations/userValidation.js";
+import { DocUploadV2 } from "../middlewares/multerMiddleware.js";
 
 const router = express.Router();
 
@@ -26,5 +29,9 @@ router.get("/", getUsers);
 router.put("/", validate(updateUserSchema), updateUser);
 router.put('/forgetPassword', validate(forgetPasswordSchema), forgetPassword);
 router.delete("/:UserId", authenticateJWT, deleteUser);
+
+// MetaSignup
+router.post("/createMetaSignUp", DocUploadV2, createMetaSignUp);
+router.get("/getMetaSignUp", getMetaSignUp);
 
 export default router;

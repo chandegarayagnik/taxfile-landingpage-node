@@ -17,3 +17,26 @@ export const DocUploadV1 = multer({
 }).fields([
     { name: 'FileName', maxCount: 100 }
 ]);
+
+
+// New upload function for Meta Signup documents
+const documentUploadStorageV2 = multer.diskStorage({
+    destination: function (req, file, cb) {
+        const uploadPath = "./media/MetaDocument";
+
+        fs.mkdirSync(uploadPath, { recursive: true });
+
+        cb(null, uploadPath);
+    },
+
+    filename: function (req, file, cb) {
+        cb(null, Date.now() + '_' + file.originalname);
+    }
+});
+
+export const DocUploadV2 = multer({
+    storage: documentUploadStorageV2,
+    limits: { fileSize: 1 * 1024 * 1024 * 1024 }
+}).fields([
+    { name: 'FileName', maxCount: 100 }
+]);
