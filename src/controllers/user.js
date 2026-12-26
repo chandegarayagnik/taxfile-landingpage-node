@@ -1,6 +1,7 @@
 import { dbConection } from "../config/db.js";
 import { generateJWTT } from "../utils/jwt.js";
 import fs from 'fs'
+import { randomUUID } from "crypto";
 
 // Create User
 export const createUser = async (req, res) => {
@@ -388,6 +389,7 @@ export const createMetaSignUp = async (req, res) => {
                     IpAddress,
                     CreatedAt,
                     CreatedBy,
+                    Amount,
                     Flag
                 )
                 OUTPUT INSERTED.SignUkeyId AS SignUkeyId
@@ -421,6 +423,7 @@ export const createMetaSignUp = async (req, res) => {
                     :IpAddress,
                     GETDATE(),
                     :UserName,
+                    0,
                     'A'
                 )`,
         {
@@ -706,3 +709,674 @@ export const getMetaSignUp = async (req, res) => {
     await sequelize.close();
   }
 };
+
+export const sendMetaMessageLog = async (req, res) => {
+
+  const { CustId, WaMessageID, MessageType, TemplateName, MobileNumber, SentStatus } = req.body;
+
+  const sequelize = await dbConection();
+
+  let transaction;
+  let charge;
+
+  const uniqueKey = randomUUID();
+
+  console.log('uniqueKey :>> ', uniqueKey);
+
+  try {
+
+    // 1. VALIDATION
+    if (!CustId || !MessageType) {
+      return res.status(400).json({
+        message: "Required Fields Missing CustId And MessageType.",
+        Success: false
+      });
+    }
+
+    // 2. CHECK DUPLICATE MESSAGE
+    const [duplicate] = await sequelize.query(
+      `SELECT LogID, LogUKeyID, WAMessageID, SentStatus
+       FROM dbo.MetaMessageLog
+       WHERE LogUKeyID = :LogUKeyID`,
+      {
+        replacements: { LogUKeyID: uniqueKey }
+      }
+    );
+
+    if (duplicate.length) {
+      return res.status(200).json({
+        message: "Message already processed.",
+        Data: duplicate[0],
+        Success: true
+      });
+    }
+
+    // 3. START DATABASE TRANSACTION
+    transaction = await sequelize.transaction();
+
+    // 4. GET SIGNUP AND META DETAILS
+    const [signup] = await sequelize.query(
+      `SELECT
+          SignID,
+          CustId,
+          SignUkeyId,
+          Amount,
+          AccessToken,
+          PhoneNumberID,
+          IsActive
+       FROM dbo.MetaSignUp
+       WHERE CustId = :CustId
+         AND IsActive = 1`,
+      {
+        replacements: { CustId },
+        transaction
+      }
+    );
+
+    if (!signup.length) {
+      throw new Error("Meta Signup record not found or inactive.");
+    }
+
+    const metaAccount = signup[0];
+
+    console.log('metaAccount :>> ', metaAccount);
+
+    // 5. GET MESSAGE RATE
+    const [rateData] = await sequelize.query(
+      `SELECT TOP 1
+          UtilityID,
+          MessageType,
+          CustomerRate
+       FROM dbo.MetaUtilityMaster
+       WHERE MessageType = :MessageType
+         AND IsActive = 1
+       ORDER BY UtilityID DESC`,
+      {
+        replacements: {
+          MessageType,
+        },
+        transaction
+      }
+    );
+
+    if (!rateData.length) {
+      throw new Error("Message rate not configured.");
+    }
+
+    const rateID = rateData[0].UtilityID;
+    charge = Number(rateData[0].CustomerRate);
+
+    // 6. GET / CREATE WALLET
+    const [wallet] = await sequelize.query(
+      `SELECT * FROM dbo.WalletMaster
+       WHERE CustID = :CustId`,
+      {
+        replacements: { CustId },
+        transaction
+      }
+    );
+
+    const signupBalance = Number(metaAccount.Amount);
+
+    if (!wallet.length) {
+
+      await sequelize.query(
+        `INSERT INTO dbo.WalletMaster
+        (
+          CustID,
+          OpeningBalance,
+          TotalCredit,
+          TotalDebit,
+          AvailableBalance,
+          CreatedAt
+        )
+        VALUES
+        (
+          :CustId,
+          :Balance,
+          0,
+          0,
+          :Balance,
+          GETDATE()
+        )`,
+        {
+          replacements: {
+            CustId,
+            Balance: signupBalance
+          },
+          transaction
+        }
+      );
+    }
+
+    // 7. CALCULATE NEW BALANCE
+    const previousBalance = signupBalance;
+    const closingBalance = previousBalance - charge;
+
+    // 8. UPDATE SIGNUP MAIN BALANCE
+
+    await sequelize.query(
+      `UPDATE dbo.MetaSignUp
+       SET Amount = :ClosingBalance,
+           UpdatedAt = GETDATE(),
+           UpdatedBy = 'WhatsApp API'
+       WHERE CustId = :CustId`,
+      {
+        replacements: {
+          ClosingBalance: closingBalance,
+          CustId
+        },
+        transaction
+      }
+    );
+
+    // 9. UPDATE WALLET MASTER
+
+    await sequelize.query(
+      `UPDATE dbo.WalletMaster
+       SET AvailableBalance = :ClosingBalance,
+           TotalDebit = TotalDebit + :Charge,
+           UpdatedAt = GETDATE()
+       WHERE CustID = :CustId`,
+      {
+        replacements: {
+          ClosingBalance: closingBalance,
+          Charge: charge,
+          CustId
+        },
+        transaction
+      }
+    );
+
+    // 10. INSERT MESSAGE LOG
+
+    const [insertLog] = await sequelize.query(
+      `INSERT INTO dbo.MetaMessageLog
+      (
+        CustID,
+        MessageType,
+        SentStatus,
+        TemplateName,
+        MobileNumber,
+        WaMessageID,
+        LogUKeyID,
+        RateID,
+        MessageRate,
+        BillingStatus,
+        CreatedAt
+      )
+      OUTPUT INSERTED.LogID AS LogID
+      VALUES
+      (
+        :CustId,
+        :MessageType,
+        :SentStatus,
+        :TemplateName,
+        :MobileNumber,
+        :WaMessageID,
+        :LogUKeyID,
+        :RateID,
+        :MessageRate,
+        'RESERVED',
+        GETDATE()
+      )`,
+      {
+        replacements: {
+          CustId,
+          MessageType,
+          SentStatus: SentStatus || 'PENDING',
+          TemplateName,
+          MobileNumber,
+          WaMessageID: WaMessageID || '',
+          LogUKeyID: uniqueKey,
+          RateID: rateID,
+          MessageRate: charge
+        },
+        transaction
+      }
+    );
+
+    // 11. INSERT WALLET TRANSACTION
+    await sequelize.query(
+      `INSERT INTO dbo.WalletTransaction
+      (
+        CustID,
+        TransactionType,
+        TransactionDate,
+        Credit,
+        Debit,
+        PreviousBalance,
+        ClosingBalance,
+        ReferenceID,
+        Description,
+        CreatedAt
+      )
+      VALUES
+      (
+        :CustId,
+        'MESSAGE',
+        GETDATE(),
+        0,
+        :Charge,
+        :PreviousBalance,
+        :ClosingBalance,
+        :ReferenceID,
+        'WhatsApp Message Charge',
+        GETDATE()
+      )`,
+      {
+        replacements: {
+          CustId,
+          Charge: charge,
+          PreviousBalance: previousBalance,
+          ClosingBalance: closingBalance,
+          ReferenceID: uniqueKey
+        },
+        transaction
+      }
+    );
+
+    // 12. COMMIT DATABASE TRANSACTION
+
+    await transaction.commit();
+
+    // 15. SUCCESS RESPONSE
+
+    return res.status(200).json({
+      message: "WhatsApp Message Sent Successfully",
+
+      Data: {
+        CustId,
+        UKeyID: uniqueKey,
+        WaMessageID,
+        MessageType,
+        TemplateName,
+        MobileNumber,
+        MessageRate: charge,
+        PreviousBalance: previousBalance,
+        ClosingBalance: closingBalance
+      },
+
+      Success: true
+    });
+
+  } catch (err) {
+
+    if (transaction && !transaction.finished) {
+      await transaction.rollback();
+    }
+
+    console.error("Meta Send Message Error:", err);
+
+    return res.status(500).json({
+      message: err.message,
+      Success: false
+    });
+
+  }
+};
+
+export const rechargeMetaWallet = async (req, res) => {
+  const { CustId, Amount } = req.body;
+
+  const sequelize = await dbConection();
+  let transaction;
+
+  try {
+    // VALIDATION
+
+    if (!CustId && !Amount) {
+      return res.status(400).json({
+        message: "CustId and Amount Are Required.",
+        Success: false
+      });
+    }
+
+    const uniqueKey = randomUUID();
+    const rechargeAmount = Number(Amount);
+
+    if (
+      !Number.isFinite(rechargeAmount) ||
+      rechargeAmount <= 0
+    ) {
+      return res.status(400).json({
+        message: "Recharge Amount must be greater than zero.",
+        Success: false
+      });
+    }
+
+    transaction = await sequelize.transaction();
+
+    // GET CUSTOMER WALLET WITH LOCK
+    let [wallet] = await sequelize.query(
+      `SELECT
+                WalletID,
+                CustId,
+                OpeningBalance,
+                TotalCredit,
+                TotalDebit,
+                AvailableBalance
+             FROM dbo.WalletMaster 
+             WHERE CustId = :CustId`,
+      {
+        replacements: { CustId },
+        transaction
+      }
+    );
+
+    console.log('wallet :>> ', wallet);
+
+    if (!wallet.length) {
+
+      [wallet] = await sequelize.query(
+        `INSERT INTO dbo.WalletMaster
+        (
+          CustID,
+          OpeningBalance,
+          TotalCredit,
+          TotalDebit,
+          AvailableBalance,
+          CreatedAt
+        )
+        OUTPUT INSERTED.AvailableBalance AS AvailableBalance
+        VALUES
+        (
+          :CustId,
+          0,
+          0,
+          0,
+          0,
+          GETDATE()
+        )`,
+        {
+          replacements: {
+            CustId,
+          },
+          transaction
+        }
+      );
+    }
+
+    console.log('wallet :>> ', wallet);
+
+    // if (!wallet.length) {
+    //   await transaction.rollback();
+
+    //   return res.status(404).json({
+    //     message: "Customer wallet not found.",
+    //     Success: false
+    //   });
+    // }
+
+    const previousBalance = Number(
+      wallet[0].AvailableBalance
+    );
+
+    const totalCredit = Number(
+      wallet[0].TotalCredit
+    );
+
+    const closingBalance = previousBalance + rechargeAmount;
+
+    // 10. INSERT MESSAGE LOG
+    const [insertLog] = await sequelize.query(
+      `INSERT INTO dbo.MetaMessageLog
+      (
+        CustID,
+        MessageType,
+        SentStatus,
+        TemplateName,
+        MobileNumber,
+        WaMessageID,
+        LogUKeyID,
+        RateID,
+        MessageRate,
+        BillingStatus,
+        CreatedAt
+      )
+      OUTPUT INSERTED.LogUKeyID AS LogUKeyID
+      VALUES
+      (
+        :CustId,
+        'RECHARGE',
+        '',
+        'MESSAGE RECHARGE',
+        '',
+        '',
+        :LogUKeyID,
+        0,
+        0,
+        'RESERVED',
+        GETDATE()
+      )`,
+      {
+        replacements: {
+          CustId,
+          LogUKeyID: uniqueKey,
+        },
+        transaction
+      }
+    );
+
+    console.log('insertLog :>> ', insertLog);
+
+    // UPDATE WALLET MASTER
+    await sequelize.query(
+      `UPDATE dbo.WalletMaster
+             SET
+                TotalCredit = TotalCredit + :Amount,
+                AvailableBalance = AvailableBalance + :Amount,
+                UpdatedAt = GETDATE()
+             WHERE CustId = :CustId`,
+      {
+        replacements: {
+          CustId,
+          Amount: rechargeAmount
+        },
+        transaction
+      }
+    );
+
+    // UPDATE META SIGNUP MAIN AMOUNT
+
+    const [signup] = await sequelize.query(
+      `SELECT SignID FROM dbo.MetaSignUp WHERE CustId = :CustId`,
+      {
+        replacements: { CustId },
+        transaction
+      }
+    );
+
+    if (!signup.length) {
+      throw new Error("Meta Signup record not found.");
+    }
+
+    await sequelize.query(
+      `UPDATE dbo.MetaSignUp
+             SET
+                Amount = Amount + :Amount,
+                UpdatedAt = GETDATE()
+             WHERE CustId = :CustId`,
+      {
+        replacements: {
+          CustId,
+          Amount: rechargeAmount
+        },
+        transaction
+      }
+    );
+
+    // INSERT WALLET TRANSACTION HISTORY
+
+    const [transactionResult] = await sequelize.query(
+      `INSERT INTO dbo.WalletTransaction
+            (
+                TransactionDate,
+                CustId,
+                TransactionType,
+                Credit,
+                Debit,
+                PreviousBalance,
+                ClosingBalance,
+                ReferenceID,
+                Description,
+                CreatedAt
+            )
+            OUTPUT INSERTED.TransactionID AS TransactionID
+            VALUES
+            (
+                GETDATE(),
+                :CustId,
+                'RECHARGE',
+                :Amount,
+                0,
+                :PreviousBalance,
+                :ClosingBalance,
+                :ReferenceID,
+                'Wallet Recharge',
+                GETDATE()
+            )`,
+      {
+        replacements: {
+          CustId,
+          Amount: rechargeAmount,
+          PreviousBalance: previousBalance,
+          ClosingBalance: closingBalance,
+          ReferenceID: insertLog[0]?.LogUKeyID || '',
+        },
+        transaction
+      }
+    );
+
+    await transaction.commit();
+
+    return res.status(200).json({
+      message: "Wallet recharged successfully.",
+      Success: true,
+
+      Data: {
+        TransactionID: transactionResult[0]?.TransactionID,
+        CustId,
+        TransactionType: "RECHARGE",
+        RechargeAmount: rechargeAmount,
+        PreviousBalance: previousBalance,
+        AvailableBalance: closingBalance,
+        ReferenceID: insertLog[0]?.LogUKeyID || '',
+      }
+    });
+
+  } catch (err) {
+
+    if (transaction && !transaction.finished) {
+      await transaction.rollback();
+    }
+
+    console.error("Wallet Recharge Error:", err);
+
+    return res.status(500).json({
+      message: err.message,
+      Success: false
+    });
+
+  } finally {
+  }
+};
+
+
+export const getWalletTransactionList = async (req, res) => {
+
+    const sequelize = await dbConection();
+
+    try {
+
+        const { CustID } = req.query;
+
+        if (!CustID) {
+            return res.status(400).json({
+                message: "CustID Is Required.",
+                Success: false
+            });
+        }
+
+        // TOTAL CREDIT, DEBIT AND BALANCE
+        const [summary] = await sequelize.query(`
+            SELECT
+                CustID,
+                ISNULL(SUM(Credit), 0) AS TotalCredit,
+                ISNULL(SUM(Debit), 0) AS TotalDebit,
+                ISNULL(SUM(Credit - Debit), 0) AS ClosingBalance
+            FROM dbo.WalletTransaction
+            WHERE CustID = :CustID
+            GROUP BY CustID
+        `, {
+            replacements: { CustID }
+        });
+
+        // WALLET TRANSACTION LIST WITH MESSAGE LOG
+        const [result] = await sequelize.query(`
+            SELECT
+                WT.TransactionID,
+                WT.TransactionDate,
+                WT.CustID,
+                WT.TransactionType,
+                WT.Credit,
+                WT.Debit,
+                WT.PreviousBalance,
+                WT.ClosingBalance,
+                WT.ReferenceID,
+                WT.Description,
+                WT.CreatedAt,
+
+                ML.LogID,
+                ML.LogUKeyID,
+                ML.MessageType,
+                ML.SentStatus,
+                ML.TemplateName,
+                ML.MobileNumber,
+                ML.WAMessageID,
+                ML.RateID,
+                ML.MessageRate,
+                ML.BillingStatus,
+                ML.ErrorMessage
+
+            FROM dbo.WalletTransaction WT
+
+            LEFT JOIN dbo.MetaMessageLog ML
+                ON WT.ReferenceID = ML.LogUKeyID
+                AND WT.CustID = ML.CustID
+            WHERE WT.CustID = :CustID
+
+            ORDER BY WT.CreatedAt ASC
+        `, {
+            replacements: { CustID }
+        });
+
+        return res.status(200).json({
+            Message: "Wallet transactions fetched successfully",
+
+            Summary: summary[0] || {
+                CustID,
+                TotalCredit: 0,
+                TotalDebit: 0,
+                ClosingBalance: 0
+            },
+
+            Data: result,
+            TotalRecords: result.length,
+            Success: true
+        });
+
+    } catch (err) {
+
+        console.error("Get Wallet Transaction List Error:", err);
+
+        return res.status(500).json({
+            message: err.message,
+            Success: false
+        });
+
+    } finally {
+        await sequelize.close();
+    }
+};
+

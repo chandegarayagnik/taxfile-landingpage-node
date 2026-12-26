@@ -7,7 +7,10 @@ import {
   deleteUser,
   forgetPassword,
   createMetaSignUp,
-  getMetaSignUp
+  getMetaSignUp,
+  sendMetaMessageLog,
+  rechargeMetaWallet,
+  getWalletTransactionList
 } from "../controllers/user.js";
 import { validate } from "../middlewares/validate.js";
 import { authenticateJWT } from "../middlewares/authMiddleware.js";
@@ -32,6 +35,9 @@ router.delete("/:UserId", authenticateJWT, deleteUser);
 
 // MetaSignup
 router.post("/createMetaSignUp", DocUploadV2, createMetaSignUp);
+router.post("/sendMetaMessageLog", sendMetaMessageLog);
+router.post("/rechargeMetaWallet", rechargeMetaWallet);
 router.get("/getMetaSignUp", getMetaSignUp);
+router.get("/getWalletTransactionList", getWalletTransactionList);
 
 export default router;

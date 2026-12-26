@@ -30,9 +30,9 @@ export const createOrUpdateProduct = async (req, res) => {
     await sequelize.query(
       `
       INSERT INTO ProductMast
-      (ProductUkeyId, ProductName, ShortCode, CategoryId, SubUkeyId, Tagline1, Tagline2, IsActive, IsDeleted, HSNCode, OrderId, ProductWebsite, IpAddress, EntryDate, UserName, flag, crmProductUkeyId, ProductApp)
+      (ProductUkeyId, ProductName, ShortCode, CategoryId, SubUkeyId, Tagline1, Tagline2, IsActive, IsDeleted, HSNCode, OrderId, ProductWebsite, IpAddress, EntryDate, UserName, flag, crmProductUkeyId, ProductApp, ProductIos)
       VALUES
-      (:ProductUkeyId, :ProductName, :ShortCode, :CategoryId, :SubUkeyId, :Tagline1, :Tagline2, :IsActive, :IsDeleted, :HSNCode, :OrderId, :ProductWebsite, :IpAddress, GETDATE(), :UserName, :flag, :crmProductUkeyId, :ProductApp)
+      (:ProductUkeyId, :ProductName, :ShortCode, :CategoryId, :SubUkeyId, :Tagline1, :Tagline2, :IsActive, :IsDeleted, :HSNCode, :OrderId, :ProductWebsite, :IpAddress, GETDATE(), :UserName, :flag, :crmProductUkeyId, :ProductApp, :ProductIos)
       `,
       {
         replacements: {
@@ -49,6 +49,7 @@ export const createOrUpdateProduct = async (req, res) => {
           OrderId: String(Master.OrderId),
           ProductWebsite: Master.ProductWebsite,
           ProductApp: Master.ProductApp,
+          ProductIos: Master?.ProductIos,
           IpAddress,
           UserName,
           flag,
