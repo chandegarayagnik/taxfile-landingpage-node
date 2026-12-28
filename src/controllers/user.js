@@ -498,7 +498,7 @@ export const createMetaSignUp = async (req, res) => {
       const file = files[i];
       const document = documents[i];
 
-      const FilePath = path.resolve("media", "MetaDocument", file.filename);
+      const FilePath = `https://taxfileapi.myeventz.in/MetaDocument/${file.filename}`;
 
       // console.log('FilePath :>> ', FilePath);
 
@@ -1406,7 +1406,8 @@ export const uploadMetaFiles = async (req, res) => {
 
       console.log('file :>> ', file);
       const DocumentUkeyId = crypto.randomUUID();
-      const FilePath = path.resolve("media", "MetaDocument", file.filename);
+      // const FilePath = path.resolve("media", "MetaDocument", file.filename);
+      const FilePath = `https://taxfileapi.myeventz.in/MetaDocument/${file.filename}`;
       const [SignUkeyId] = await sequelize.query(
         `SELECT SignUkeyId
                  FROM dbo.MetaSignUp
