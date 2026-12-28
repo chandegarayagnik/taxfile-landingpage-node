@@ -10,7 +10,8 @@ import {
   getMetaSignUp,
   sendMetaMessageLog,
   rechargeMetaWallet,
-  getWalletTransactionList
+  getWalletTransactionList,
+  uploadMetaFiles
 } from "../controllers/user.js";
 import { validate } from "../middlewares/validate.js";
 import { authenticateJWT } from "../middlewares/authMiddleware.js";
@@ -39,5 +40,6 @@ router.post("/sendMetaMessageLog", sendMetaMessageLog);
 router.post("/rechargeMetaWallet", rechargeMetaWallet);
 router.get("/getMetaSignUp", getMetaSignUp);
 router.get("/getWalletTransactionList", getWalletTransactionList);
+router.post("/uploadMetaFiles", DocUploadV2, uploadMetaFiles);
 
 export default router;

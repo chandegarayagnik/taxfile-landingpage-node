@@ -1,6 +1,7 @@
 import { dbConection } from "../config/db.js";
 import { generateJWTT } from "../utils/jwt.js";
 import fs from 'fs'
+import path from 'path'
 import { randomUUID } from "crypto";
 
 // Create User
@@ -497,16 +498,20 @@ export const createMetaSignUp = async (req, res) => {
       const file = files[i];
       const document = documents[i];
 
+      const FilePath = path.resolve("media", "MetaDocument", file.filename);
+
+      // console.log('FilePath :>> ', FilePath);
+
       await sequelize.query(
         `IF EXISTS
                 (
                     SELECT 1
-                    FROM dbo.MetaDocuments
+                    FROM dbo.MetaFileMaster
                     WHERE SignUkeyId = :SignUkeyId
                     AND DocumentUkeyId = :DocumentUkeyId
                 )
                 BEGIN
-                    UPDATE dbo.MetaDocuments
+                    UPDATE dbo.MetaFileMaster
                     SET
                         FileName = :FileName,
                         OriginalFileName = :OriginalFileName,
@@ -524,7 +529,7 @@ export const createMetaSignUp = async (req, res) => {
                 END
                 ELSE
                 BEGIN
-                    INSERT INTO dbo.MetaDocuments
+                    INSERT INTO dbo.MetaFileMaster
                     (
                         SignUkeyId,
                         DocumentUkeyId,
@@ -562,8 +567,8 @@ export const createMetaSignUp = async (req, res) => {
             SignUkeyId: finalSignUkeyId,
             DocumentUkeyId: document.DocumentUkeyId,
             OriginalFileName: document.OriginalFileName,
-            FileName: file.originalname,
-            FilePath: file.path.replace(/\\/g, "/"),
+            FileName: file.filename,
+            FilePath: FilePath,
             FileType: file.mimetype,
             FileSize: file.size,
             IpAddress,
@@ -684,7 +689,7 @@ export const getMetaSignUp = async (req, res) => {
       const masterUkeyIds = results.map(d => d.SignUkeyId);
 
       const [Document] = await sequelize.query(`
-                SELECT FileName, DocumentUkeyId, SignUkeyId FROM MetaDocuments
+                SELECT FileName, DocumentUkeyId, SignUkeyId FROM MetaFileMaster
                 WHERE SignUkeyId IN (:masterUkeyIds)
             `, { replacements: { masterUkeyIds } });
 
@@ -1282,24 +1287,23 @@ export const rechargeMetaWallet = async (req, res) => {
   }
 };
 
-
 export const getWalletTransactionList = async (req, res) => {
 
-    const sequelize = await dbConection();
+  const sequelize = await dbConection();
 
-    try {
+  try {
 
-        const { CustID } = req.query;
+    const { CustID } = req.query;
 
-        if (!CustID) {
-            return res.status(400).json({
-                message: "CustID Is Required.",
-                Success: false
-            });
-        }
+    if (!CustID) {
+      return res.status(400).json({
+        message: "CustID Is Required.",
+        Success: false
+      });
+    }
 
-        // TOTAL CREDIT, DEBIT AND BALANCE
-        const [summary] = await sequelize.query(`
+    // TOTAL CREDIT, DEBIT AND BALANCE
+    const [summary] = await sequelize.query(`
             SELECT
                 CustID,
                 ISNULL(SUM(Credit), 0) AS TotalCredit,
@@ -1309,11 +1313,11 @@ export const getWalletTransactionList = async (req, res) => {
             WHERE CustID = :CustID
             GROUP BY CustID
         `, {
-            replacements: { CustID }
-        });
+      replacements: { CustID }
+    });
 
-        // WALLET TRANSACTION LIST WITH MESSAGE LOG
-        const [result] = await sequelize.query(`
+    // WALLET TRANSACTION LIST WITH MESSAGE LOG
+    const [result] = await sequelize.query(`
             SELECT
                 WT.TransactionID,
                 WT.TransactionDate,
@@ -1348,35 +1352,162 @@ export const getWalletTransactionList = async (req, res) => {
 
             ORDER BY WT.CreatedAt ASC
         `, {
-            replacements: { CustID }
-        });
+      replacements: { CustID }
+    });
 
-        return res.status(200).json({
-            Message: "Wallet transactions fetched successfully",
+    return res.status(200).json({
+      Message: "Wallet transactions fetched successfully",
 
-            Summary: summary[0] || {
-                CustID,
-                TotalCredit: 0,
-                TotalDebit: 0,
-                ClosingBalance: 0
-            },
+      Summary: summary[0] || {
+        CustID,
+        TotalCredit: 0,
+        TotalDebit: 0,
+        ClosingBalance: 0
+      },
 
-            Data: result,
-            TotalRecords: result.length,
-            Success: true
-        });
+      Data: result,
+      TotalRecords: result.length,
+      Success: true
+    });
 
-    } catch (err) {
+  } catch (err) {
 
-        console.error("Get Wallet Transaction List Error:", err);
+    console.error("Get Wallet Transaction List Error:", err);
 
-        return res.status(500).json({
-            message: err.message,
-            Success: false
-        });
+    return res.status(500).json({
+      message: err.message,
+      Success: false
+    });
 
-    } finally {
-        await sequelize.close();
+  } finally {
+    await sequelize.close();
+  }
+};
+
+export const uploadMetaFiles = async (req, res) => {
+  try {
+
+    const sequelize = await dbConection();
+    const { CustId } = req.body;
+    const transaction = await sequelize.transaction();
+
+    if (!req.files || req.files.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Please upload at least one file"
+      });
     }
+
+    const uploadedFiles = [];
+
+    const FileName = req.files?.FileName || [];
+
+    for (const file of FileName) {
+
+      console.log('file :>> ', file);
+      const DocumentUkeyId = crypto.randomUUID();
+      const FilePath = path.resolve("media", "MetaDocument", file.filename);
+      const [SignUkeyId] = await sequelize.query(
+        `SELECT SignUkeyId
+                 FROM dbo.MetaSignUp
+                 WHERE CustId = :CustId`,
+        {
+          replacements: { CustId },
+          type: sequelize.QueryTypes.SELECT,
+        }
+      );
+
+      console.log('SignUkeyId :>> ', SignUkeyId);
+
+      const result = await sequelize.query(
+        `INSERT INTO dbo.MetaFileMaster
+                (
+                    DocumentUkeyId,
+                    SignUkeyId,
+                    FileName,
+                    OriginalFileName,
+                    FilePath,
+                    FileType,
+                    FileSize,
+                    IsActive,
+                    UploadedAt,
+                    IpAddress,
+                    CreatedAt,
+                    CreatedBy,
+                    IsRequired,
+                    Flag
+                )
+                OUTPUT
+                  INSERTED.SignUkeyId,
+                  INSERTED.FileName,
+                  INSERTED.OriginalFileName,
+                  INSERTED.FilePath,
+                  INSERTED.UploadedAt,
+                  INSERTED.CreatedAt
+                VALUES
+                (
+                    :DocumentUkeyId,
+                    :SignUkeyId,
+                    :FileName,
+                    :OriginalFileName,
+                    :FilePath,
+                    :FileType,
+                    :FileSize,
+                    1,
+                    GETDATE(),
+                    :IpAddress,
+                    GETDATE(),
+                    :CreatedBy,
+                    0,
+                    'A'
+                )`,
+        {
+          replacements: {
+            DocumentUkeyId,
+            SignUkeyId: SignUkeyId?.SignUkeyId || null,
+            FileName: file.filename,
+            OriginalFileName: file.originalname,
+            FilePath,
+            FileType: file.mimetype,
+            FileSize: file.size,
+            IpAddress: req.ip,
+            CreatedBy: req.user?.UserName || "System"
+          },
+          type: sequelize.QueryTypes.INSERT,
+          transaction
+        }
+      );
+
+      uploadedFiles.push(result[0][0]);
+    }
+
+    await transaction.commit();
+
+    return res.status(201).json({
+      success: true,
+      message: "Files uploaded successfully",
+      data: uploadedFiles
+    });
+
+  } catch (error) {
+    console.error("META FILE UPLOAD ERROR:", error);
+
+    if (!transaction.finished) {
+      await transaction.rollback();
+      // Remove uploaded files if database insertion fails
+      const uploadedFiles = Array.isArray(req.files?.FileName)
+        ? req.files.FileName
+        : [];
+      uploadedFiles.forEach((file) => {
+        const filePath = `./media/MetaDocument/${file.filename}`;
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
 };
 
