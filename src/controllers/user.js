@@ -717,7 +717,7 @@ export const getMetaSignUp = async (req, res) => {
 
 export const sendMetaMessageLog = async (req, res) => {
 
-  const { CustId, WaMessageID, MessageType, TemplateName, MobileNumber, SentStatus } = req.body;
+  const { CustId, WaMessageID, MessageType, TemplateName, MobileNumber, SentStatus, CustomerName, Token, SenderName } = req.body;
 
   const sequelize = await dbConection();
 
@@ -908,7 +908,10 @@ export const sendMetaMessageLog = async (req, res) => {
         RateID,
         MessageRate,
         BillingStatus,
-        CreatedAt
+        CreatedAt,
+        CustomerName,
+        Token,
+        SenderName
       )
       OUTPUT INSERTED.LogID AS LogID
       VALUES
@@ -923,7 +926,10 @@ export const sendMetaMessageLog = async (req, res) => {
         :RateID,
         :MessageRate,
         'RESERVED',
-        GETDATE()
+        GETDATE(),
+        :CustomerName,
+        :Token,
+        :SenderName
       )`,
       {
         replacements: {
@@ -935,7 +941,11 @@ export const sendMetaMessageLog = async (req, res) => {
           WaMessageID: WaMessageID || '',
           LogUKeyID: uniqueKey,
           RateID: rateID,
-          MessageRate: charge
+          MessageRate: charge,
+          CustomerName : CustomerName || '',
+          Token : Token || '',
+          SenderName : SenderName || ''
+
         },
         transaction
       }
@@ -982,11 +992,9 @@ export const sendMetaMessageLog = async (req, res) => {
     );
 
     // 12. COMMIT DATABASE TRANSACTION
-
     await transaction.commit();
 
     // 15. SUCCESS RESPONSE
-
     return res.status(200).json({
       message: "WhatsApp Message Sent Successfully",
 
@@ -1341,7 +1349,10 @@ export const getWalletTransactionList = async (req, res) => {
                 ML.RateID,
                 ML.MessageRate,
                 ML.BillingStatus,
-                ML.ErrorMessage
+                ML.ErrorMessage,
+                ML.CustomerName,
+                ML.Token,
+                ML.SenderName
 
             FROM dbo.WalletTransaction WT
 
